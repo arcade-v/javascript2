@@ -8,12 +8,30 @@
     <base href="https://cdn.jsdelivr.net/gh/arcade-v/javascript2/undertale_2/" />
     <script>
       (() => {
-        const CDN_PRIMARY = "https://cdn.jsdelivr.net/gh/arcade-v/javascript/undertale2/";
-        const CDN_FALLBACK = "https://raw.githubusercontent.com/arcade-v/javascript/refs/heads/main/undertale2/";
+        // Keep this path identical to the <base> URL above.
+        const CDN_PRIMARY = "https://cdn.jsdelivr.net/gh/arcade-v/javascript2/undertale_2/";
+        const CDN_MIRRORS = [
+          CDN_PRIMARY,
+          "https://fastly.jsdelivr.net/gh/arcade-v/javascript2@main/undertale_2/",
+          "https://gcore.jsdelivr.net/gh/arcade-v/javascript2@main/undertale_2/",
+          "https://testingcf.jsdelivr.net/gh/arcade-v/javascript2@main/undertale_2/",
+          "https://raw.githubusercontent.com/arcade-v/javascript2/main/undertale_2/",
+          "https://raw.githack.com/arcade-v/javascript2/main/undertale_2/",
+          "https://cdn.statically.io/gh/arcade-v/javascript2@main/undertale_2/"
+        ];
         const originalFetch = window.fetch.bind(window);
 
-        // Retry failed fetch() requests from jsDelivr through the githack mirror.
-        // This is especially useful for the Ruby WebAssembly runtime file.
+        function getMirrorUrls(url) {
+          const parsed = new URL(url, document.baseURI);
+          const primary = new URL(CDN_PRIMARY);
+          if (parsed.origin !== primary.origin || !parsed.pathname.startsWith(primary.pathname)) {
+            return [parsed.href];
+          }
+          const relativePath = parsed.href.slice(CDN_PRIMARY.length);
+          return CDN_MIRRORS.map(base => base + relativePath);
+        }
+
+        // Fallback for runtime fetches (including game resources and WASM).
         window.fetch = async (input, init) => {
           let request;
           try {
@@ -22,32 +40,31 @@
             return originalFetch(input, init);
           }
 
-          const requestUrl = new URL(request.url);
-          if (!requestUrl.href.startsWith(CDN_PRIMARY)) {
-            return originalFetch(input, init);
-          }
+          const urls = getMirrorUrls(request.url);
+          if (urls.length === 1) return originalFetch(input, init);
 
-          const fallbackUrl = CDN_FALLBACK + requestUrl.href.slice(CDN_PRIMARY.length);
-          try {
-            const primaryResponse = await originalFetch(request.clone());
-            if (primaryResponse.ok) return primaryResponse;
-
+          let lastError;
+          let lastResponse;
+          for (const url of urls) {
             try {
-              const fallbackRequest = new Request(fallbackUrl, request.clone());
-              const fallbackResponse = await originalFetch(fallbackRequest);
-              return fallbackResponse.ok ? fallbackResponse : primaryResponse;
-            } catch (_) {
-              return primaryResponse;
-            }
-          } catch (primaryError) {
-            try {
-              const fallbackRequest = new Request(fallbackUrl, request.clone());
-              return await originalFetch(fallbackRequest);
-            } catch (_) {
-              throw primaryError;
+              // Rebuild a fresh request for each mirror; the body is only replayed
+              // for GET/HEAD requests, which are what this game runtime uses.
+              if (request.method !== "GET" && request.method !== "HEAD") {
+                return await originalFetch(input, init);
+              }
+              const response = await originalFetch(new Request(url, request.clone()));
+              if (response.ok) return response;
+              lastResponse = response;
+            } catch (error) {
+              lastError = error;
             }
           }
+          if (lastResponse) return lastResponse;
+          throw lastError || new Error("All CDN mirrors failed: " + request.url);
         };
+
+        // Expose the mirrors for the module/CSS bootstrap below.
+        window.__GAME_CDN_MIRRORS__ = CDN_MIRRORS;
       })();
     </script>
     <title>Undertale II: Revenge of the Robots</title>
@@ -153,15 +170,61 @@
         }
       })();
     </script>
-    <script type="module" crossorigin src="./assets/index-BlDEnPMU.js"></script>
-    <link rel="modulepreload" crossorigin href="./assets/Geometry-HyndGk3I.js">
-    <link rel="modulepreload" crossorigin href="./assets/RenderTargetSystem-DypFdAoS.js">
-    <link rel="modulepreload" crossorigin href="./assets/canvasUtils-lHaXUF2w.js">
-    <link rel="modulepreload" crossorigin href="./assets/CanvasPool-DbcX-glp.js">
-    <link rel="modulepreload" crossorigin href="./assets/FilterSystem-BUCxTeM5.js">
-    <link rel="modulepreload" crossorigin href="./assets/getTextureBatchBindGroup-D4JXHGb2.js">
-    <link rel="modulepreload" crossorigin href="./assets/BufferResource-BQJc1ta6.js">
-    <link rel="stylesheet" crossorigin href="./assets/index-BNQOHZmf.css">
+    <script type="module">
+      const mirrors = window.__GAME_CDN_MIRRORS__ || [document.baseURI];
+      const entryPath = "assets/index-BlDEnPMU.js";
+      const failures = [];
+      let loaded = false;
+
+      for (const base of mirrors) {
+        const url = new URL(entryPath, base).href;
+        try {
+          await import(url);
+          loaded = true;
+          console.info("Game runtime loaded from:", base);
+          break;
+        } catch (error) {
+          failures.push(base + " -> " + (error?.message || error));
+          console.warn("Runtime CDN failed, trying next mirror:", base, error);
+        }
+      }
+
+      if (!loaded) {
+        const message = document.querySelector(".boot-status__message");
+        if (message) {
+          message.classList.add("boot-status__message--error");
+          message.textContent = "Unable to load the game runtime from any CDN mirror.\n\n" + failures.join("\n");
+        }
+        throw new Error("All game runtime CDN mirrors failed.");
+      }
+    </script>
+
+
+
+
+
+
+
+    <script>
+      (() => {
+        const mirrors = window.__GAME_CDN_MIRRORS__ || [document.baseURI];
+        const path = "assets/index-BNQOHZmf.css";
+        const link = document.createElement("link");
+        link.rel = "stylesheet";
+        link.crossOrigin = "anonymous";
+        let index = 0;
+        const tryNext = () => {
+          if (index >= mirrors.length) {
+            console.error("Stylesheet could not be loaded from any CDN mirror.");
+            return;
+          }
+          link.href = new URL(path, mirrors[index++]).href;
+        };
+        link.addEventListener("error", tryNext);
+        document.head.appendChild(link);
+        tryNext();
+      })();
+    </script>
   </head>
   <body>
     <div id="app">
