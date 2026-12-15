@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+
 <style>
 html,body{
     margin:0;
@@ -11,87 +12,155 @@ html,body{
     overflow:hidden;
     background:transparent;
     color:#f3f7ff;
-    font:16px system-ui,sans-serif
+    font:16px system-ui,sans-serif;
 }
 iframe{
     display:block;
     border:0;
     width:100%;
-    height:100%
+    height:100%;
 }
 p{
     position:absolute;
     inset:auto 0 45%;
     text-align:center;
-    margin:0
+    margin:0;
 }
 a{color:inherit}
 </style>
 </head>
 <body>
 
-<iframe id="nitro-car-game"
-title="nitro.car"
-allow="autoplay; fullscreen; gamepad; clipboard-write"></iframe>
+<iframe
+    id="nitro-car-game"
+    title="nitro.car"
+    allow="autoplay; fullscreen; gamepad; clipboard-write"
+    allowfullscreen>
+</iframe>
 
 <script>
 (async function(){
 
+    // Each mirror uses the same repository and release structure.
     var mirrors = [
-        "https://cdn.jsdelivr.net/gh/arcade-v/javascript2@main/nitro_car2/",
-        "https://fastly.jsdelivr.net/gh/arcade-v/javascript2@main/nitro_car2/",
-        "https://gcore.jsdelivr.net/gh/arcade-v/javascript2@main/nitro_car2/",
-        "https://testingcf.jsdelivr.net/gh/arcade-v/javascript2@main/nitro_car2/",
-        "https://originfastly.jsdelivr.net/gh/arcade-v/javascript2@main/nitro_car2/",
-        "https://quantil.jsdelivr.net/gh/arcade-v/javascript2@main/nitro_car2/",
-        "https://jsdelivr.b-cdn.net/gh/arcade-v/javascript2@main/nitro_car2/",
-        "https://raw.githubusercontent.com/arcade-v/javascript2/main/nitro_car2/",
-        "https://raw.githack.com/arcade-v/javascript2/main/nitro_car2/",
-        "https://cdn.statically.io/gh/arcade-v/javascript2@main/nitro_car2/"
+        "https://cdn.jsdelivr.net/gh/arcade-v/javascript2@",
+        "https://fastly.jsdelivr.net/gh/arcade-v/javascript2@",
+        "https://gcore.jsdelivr.net/gh/arcade-v/javascript2@",
+        "https://testingcf.jsdelivr.net/gh/arcade-v/javascript2@",
+        "https://originfastly.jsdelivr.net/gh/arcade-v/javascript2@",
+        "https://quantil.jsdelivr.net/gh/arcade-v/javascript2@",
+        "https://jsdelivr.b-cdn.net/gh/arcade-v/javascript2@",
+        "https://raw.githubusercontent.com/arcade-v/javascript2/",
+        "https://raw.githack.com/arcade-v/javascript2/",
+        "https://cdn.statically.io/gh/arcade-v/javascript2@"
     ];
 
+    var folder = "nitro_car2/";
     var frame = document.getElementById("nitro-car-game");
 
-    function validateHTML(html){
-        return /<html[\s>]/i.test(html) &&
-               /<body[\s>]/i.test(html) &&
-               !/404: Not Found|Repository not found|Access denied/i.test(html);
+    // Validate the release commit.
+    function validCommit(commit){
+        return typeof commit === "string" &&
+               /^[0-9a-f]{40}$/i.test(commit);
     }
 
-    async function release(base){
+    // Fetch the commit specified by latest.json.
+    async function commitAt(mirror,ref,signal){
+
+        var response = await fetch(
+            mirror + ref + "/" + folder + "latest.json",
+            {
+                cache:"no-store",
+                signal:signal
+            }
+        );
+
+        if(!response.ok){
+            throw new Error(
+                "latest.json HTTP " + response.status
+            );
+        }
+
+        var data = await response.json();
+
+        if(!validCommit(data.commit)){
+            throw new Error("Invalid latest.json commit");
+        }
+
+        return data.commit;
+    }
+
+    // Fetch a complete game release.
+    async function release(mirror,last){
 
         var controller = new AbortController();
 
-        var timer = setTimeout(function(){
+        var timer = last ? null : setTimeout(function(){
             controller.abort();
         },10000);
 
         try{
 
-            var url = base + "index.html?_=" + Date.now();
+            var commit;
 
-            var response = await fetch(url,{
-                cache:"no-store",
-                signal:controller.signal
-            });
+            // First try the latest release tag.
+            try{
+
+                commit = await commitAt(
+                    mirror,
+                    "latest",
+                    controller.signal
+                );
+
+            }catch(error){
+
+                if(controller.signal.aborted){
+                    throw error;
+                }
+
+                // Fall back to the main branch.
+                commit = await commitAt(
+                    mirror,
+                    "main",
+                    controller.signal
+                );
+            }
+
+            var base = mirror + commit + "/" + folder;
+
+            var response = await fetch(
+                base + "index.html",
+                {
+                    cache:"no-store",
+                    signal:controller.signal
+                }
+            );
 
             if(!response.ok){
-                throw new Error("HTTP " + response.status);
+                throw new Error(
+                    "index.html HTTP " + response.status
+                );
             }
 
             var html = await response.text();
 
-            if(!validateHTML(html)){
-                throw new Error("Invalid HTML response");
+            if(!/<html[\s>]/i.test(html) &&
+               !/<!doctype\s+html/i.test(html)){
+                throw new Error("Invalid game HTML");
             }
 
             return {
                 base:base,
-                html:html
+                html:html,
+                commit:commit
             };
 
         }finally{
-            clearTimeout(timer);
+
+            if(timer !== null){
+                clearTimeout(timer);
+            }
+
         }
     }
 
@@ -100,24 +169,40 @@ allow="autoplay; fullscreen; gamepad; clipboard-write"></iframe>
         var found = null;
         var errors = [];
 
+        // Try every mirror until one succeeds.
         for(var i=0;i<mirrors.length;i++){
 
             try{
 
-                found = await release(mirrors[i]);
+                found = await release(
+                    mirrors[i],
+                    i === mirrors.length - 1
+                );
 
-                console.log("Loaded nitro.car from:",mirrors[i]);
+                console.log(
+                    "Loaded nitro.car release:",
+                    found.commit
+                );
+
+                console.log(
+                    "Selected CDN:",
+                    found.base
+                );
 
                 break;
 
             }catch(error){
 
-                console.warn("CDN failed:",mirrors[i],error);
+                console.warn(
+                    "CDN failed:",
+                    mirrors[i],
+                    error
+                );
 
                 errors.push(
-                    mirrors[i] + ": " +
-                    (error.message || error)
+                    mirrors[i] + ": " + error.message
                 );
+
             }
         }
 
@@ -125,46 +210,56 @@ allow="autoplay; fullscreen; gamepad; clipboard-write"></iframe>
             throw new Error(errors.join("\n"));
         }
 
-var html = found.html;
+        // Inject the release base so relative resources
+        // resolve against the selected commit.
+        var baseTag =
+            '<base href="' + found.base + '">';
 
-var baseTag = '<base href="' + found.base + '">';
+        if(/<base\b/i.test(found.html)){
 
-if (/<head(?:\s[^>]*)?>/i.test(html)) {
-    html = html.replace(
-        /<head(?:\s[^>]*)?>/i,
-        function(head) {
-            return head + "\n" + baseTag;
+            found.html = found.html.replace(
+                /<base\b[^>]*>/i,
+                baseTag
+            );
+
+        }else{
+
+            found.html = found.html.replace(
+                /<head(?:\s[^>]*)?>/i,
+                function(head){
+                    return head + "\n" + baseTag;
+                }
+            );
+
         }
-    );
-} else {
-    html = '<head>' + baseTag + '</head>' + html;
-}
 
-// Log the selected release and its resource base.
-console.log("Selected CDN:", found.base);
-console.log("Game entry:", found.base + "index.html");
+        console.log(
+            "Game entry:",
+            found.base + "index.html"
+        );
 
-// Load the game.
-frame.srcdoc = html;
+        // Execute the actual release HTML.
+        frame.srcdoc = found.html;
 
-frame.addEventListener("load", function() {
-    console.log("Game document loaded.");
-    frame.contentWindow.focus();
-}, {once:true});
+        frame.addEventListener("load",function(){
+            console.log("Game document loaded.");
+            frame.contentWindow.focus();
+        },{once:true});
 
     }catch(error){
 
-        console.error("nitro.car did not load:",error);
+        console.error(
+            "nitro.car did not load:",
+            error
+        );
 
         var note = document.createElement("p");
 
-        note.appendChild(
-            document.createTextNode(
-                "nitro.car could not load. Reload the page, or play at "
-            )
-        );
+        note.textContent =
+            "nitro.car could not load. Reload the page, or play at ";
 
         var link = document.createElement("a");
+
         link.href = "https://nitro.car/";
         link.target = "_blank";
         link.rel = "noopener";
